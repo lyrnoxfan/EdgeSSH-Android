@@ -43,7 +43,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SelectionContainer
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -294,12 +294,13 @@ class FileManagerViewModel(app: Application, private val hostId: String) : Andro
     }
 
     fun dispose() {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { sftpMgr?.close() }
-            runCatching { conn?.disconnect() }
-        }
-        conn = null
+        // 先同步关闭再清引用：旧实现把关闭放进 viewModelScope 异步执行，但随即把
+        // conn/sftpMgr 置空，协程真正运行时读到的是 null；且 ViewModel 清理时
+        // viewModelScope 会被取消。两条都会导致 SFTPClient 与 SSH 连接泄漏。
+        runCatching { sftpMgr?.close() }
+        runCatching { conn?.disconnect() }
         sftpMgr = null
+        conn = null
     }
 
     override fun onCleared() {

@@ -5,12 +5,14 @@ import android.util.Base64
 import com.lyrnox.edgessh.data.FingerprintStore
 import com.lyrnox.edgessh.data.Host
 import java.security.MessageDigest
+import java.security.PublicKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.connection.channel.direct.PTYMode
 import net.schmizz.sshj.sftp.SFTPClient
+import net.schmizz.sshj.transport.verification.HostKeyVerifier
 import net.schmizz.sshj.userauth.UserAuthException
 import net.schmizz.sshj.userauth.keyprovider.OpenSSHKeyFile
 import net.schmizz.sshj.userauth.method.AuthKeyboardInteractive
@@ -80,19 +82,26 @@ class SshConnection(
             val c = SSHClient()
             try {
                 // 1. 主机密钥校验：SHA256(key.encoded) -> base64 -> "SHA256:xxx"
-                c.addHostKeyVerifier { hostname, port, key ->
-                    val digest = MessageDigest.getInstance("SHA-256").digest(key.encoded)
-                    val b64 = Base64.encodeToString(
-                        digest,
-                        Base64.NO_WRAP or Base64.NO_PADDING, // 无换行、无末尾 '='
-                    )
-                    val fp = "SHA256:$b64"
-                    val known = fingerprints.get(hostname, port)
-                    if (known == null || !known.equals(fp, ignoreCase = true)) {
-                        throw FingerprintUnknownException(hostname, port, fp, key.algorithm)
+                // sshj 0.41.1 的 HostKeyVerifier 有两个抽象方法（verify / findExistingAlgorithms），
+                // 不是函数式接口，不能用 SAM lambda，必须显式实现 object。
+                c.addHostKeyVerifier(object : HostKeyVerifier {
+                    override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
+                        val digest = MessageDigest.getInstance("SHA-256").digest(key.encoded)
+                        val b64 = Base64.encodeToString(
+                            digest,
+                            Base64.NO_WRAP or Base64.NO_PADDING, // 无换行、无末尾 '='
+                        )
+                        val fp = "SHA256:$b64"
+                        val known = fingerprints.get(hostname, port)
+                        if (known == null || !known.equals(fp, ignoreCase = true)) {
+                            throw FingerprintUnknownException(hostname, port, fp, key.algorithm)
+                        }
+                        return true
                     }
-                    true
-                }
+
+                    // 本应用不依赖 known_hosts 的算法约束，返回空列表表示无已知算法偏好。
+                    override fun findExistingAlgorithms(hostname: String, port: Int): List<String> = emptyList()
+                })
                 // 契约之外多设一个：socket 建连超时（setTimeout 只管建连后的传输超时）
                 c.connectTimeout = timeoutMs
                 c.connect(host.hostname, host.port)
